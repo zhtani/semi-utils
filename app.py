@@ -18,6 +18,7 @@ from core.exif_override import (apply_overrides, get_overrides, set_overrides_ma
                                 all_overrides, read_exif_fields, missing_fields, list_presets, save_preset,
                                 delete_preset, clean_overrides, normalize_path)
 from core.logger import logger, init_from_config
+from core.margin import apply_white_margin
 from core.util import (list_files, log_rt, get_exif, convert_heic_to_jpeg, get_template, get_template_content,
                        save_template, list_templates, get_template_path)
 from processor.core import start_process
@@ -57,6 +58,9 @@ def get_config():
         'template_name': template_name,
         'template': template,
         'quality': config.get('DEFAULT', 'quality'),
+        'subsampling': config.get('DEFAULT', 'subsampling', fallback='0'),
+        'white_margin': white_margin_enabled(),
+        'white_margin_ratio': white_margin_ratio(),
         'templates': list_templates(),
     })
 
@@ -77,7 +81,17 @@ def save_config():
         if 'override_existed' in data:
             config.set('DEFAULT', 'override_existed', str(data['override_existed']))
         if 'quality' in data:
-            config.set('DEFAULT', 'quality', data['quality'])
+            config.set('DEFAULT', 'quality', str(data['quality']))
+        if 'white_margin' in data:
+            config.set('DEFAULT', 'white_margin', str(bool(data['white_margin'])))
+        if 'white_margin_ratio' in data:
+            value = data['white_margin_ratio']
+            # 白边宽度限制在 0.5% ~ 20%，避免手滑把照片压成邮票
+            try:
+                value = max(0.5, min(20.0, float(value)))
+            except (TypeError, ValueError):
+                value = 2.5
+            config.set('DEFAULT', 'white_margin_ratio', f'{value:g}')
         if 'template_name' in data:
             config.set('render', 'template_name', data['template_name'])
 
@@ -182,7 +196,37 @@ def _preview_size(width: int, height: int, max_size: int):
     return max(1, int(width * ratio)), max(1, int(height * ratio))
 
 
-def _render_preview(path: str, overrides: dict, max_size: int = 1600) -> bytes:
+def white_margin_enabled() -> bool:
+    return config.getboolean('DEFAULT', 'white_margin', fallback=False)
+
+
+def white_margin_ratio() -> float:
+    try:
+        return float(config.get('DEFAULT', 'white_margin_ratio', fallback='2.5'))
+    except (TypeError, ValueError):
+        return 2.5
+
+
+def build_steps(template, context: dict, white_margin=None, margin_ratio=None) -> list:
+    """渲染模板并解析成处理器步骤，按需注入白边"""
+    final_template = template.render(context)
+    try:
+        steps = json.loads(final_template)
+    except json.JSONDecodeError as e:
+        lines = final_template.splitlines()
+        idx = max(0, min(e.lineno - 1, len(lines) - 1))
+        snippet = lines[idx].strip()[:120] if lines else ''
+        raise RuntimeError(f'模板渲染结果不是合法 JSON（{e.msg}），第 {e.lineno} 行: {snippet}')
+
+    enabled = white_margin_enabled() if white_margin is None else bool(white_margin)
+    ratio = white_margin_ratio() if margin_ratio is None else margin_ratio
+    # 预览时 file_path 指向缩放后的临时图，白边比例同样按它的短边算，视觉与输出一致
+    path = context.get('file_path')
+    return apply_white_margin(steps, context.get('exif') or {}, enabled, ratio, path)
+
+
+def _render_preview(path: str, overrides: dict, max_size: int = 1600,
+                    white_margin=None, margin_ratio=None) -> bytes:
     """渲染单张照片的水印效果图（用于预览），返回 JPEG 字节"""
     template_name = config.get('render', 'template_name')
     template = get_template(template_name)
@@ -195,6 +239,8 @@ def _render_preview(path: str, overrides: dict, max_size: int = 1600) -> bytes:
         'template': template_name,
         'template_mtime': os.path.getmtime(get_template_path(template_name)),
         'max': max_size,
+        'white_margin': white_margin_enabled() if white_margin is None else bool(white_margin),
+        'margin_ratio': white_margin_ratio() if margin_ratio is None else margin_ratio,
     }, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
     with _preview_cache_lock:
@@ -236,14 +282,7 @@ def _render_preview(path: str, overrides: dict, max_size: int = 1600) -> bytes:
             'file_path': str(Path(input_path).absolute()).replace('\\', '/'),
             'files': [path],
         }
-        final_template = template.render(context)
-        try:
-            steps = json.loads(final_template)
-        except json.JSONDecodeError as e:
-            lines = final_template.splitlines()
-            idx = max(0, min(e.lineno - 1, len(lines) - 1))
-            snippet = lines[idx].strip()[:120] if lines else ''
-            raise RuntimeError(f'模板渲染结果不是合法 JSON（{e.msg}），第 {e.lineno} 行: {snippet}')
+        steps = build_steps(template, context, white_margin, margin_ratio)
 
         # 不落盘，直接拿到渲染结果
         result = start_process(steps, input_path, exif=exif)
@@ -355,8 +394,13 @@ def preview_api():
     except (TypeError, ValueError):
         max_size = 1600
 
+    white_margin = data.get('white_margin')
+    if white_margin is not None:
+        white_margin = bool(white_margin)
+    margin_ratio = data.get('white_margin_ratio')
+
     try:
-        image_bytes = _render_preview(path, overrides, max_size)
+        image_bytes = _render_preview(path, overrides, max_size, white_margin, margin_ratio)
     except Exception as e:
         logger.error(f'预览渲染失败 {path}: {e}')
         return jsonify({'error': str(e)}), 500
@@ -427,10 +471,9 @@ def handle_process():
                 'file_path': str(_input_path).replace('\\', '/'),
                 'files': input_files
             }
-            final_template = template.render(context)
-            start_process(json.loads(final_template), input_path, output_path=output_path)
+            steps = build_steps(template, context)
+            start_process(steps, input_path, output_path=output_path)
             return True, False, None
-
         except Exception as e:
             logger.error(f"处理文件失败 {input_path}: {e}")
             return False, False, str(e)

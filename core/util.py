@@ -41,11 +41,15 @@ def _get_exif_raw(path) -> dict:
     last_error = None
     for attempt in range(2):
         try:
+            # stdin 显式置空：打包成 exe 后没有控制台句柄，exiftool 会以退出码 5 静默失败
             result = subprocess.run([str(EXIFTOOL_PATH), '-d', '%Y-%m-%d %H:%M:%S%3f%z', str(path)],
-                                    capture_output=True)
+                                    capture_output=True, stdin=subprocess.DEVNULL)
             if result.returncode != 0:
-                raise RuntimeError(f'exiftool 退出码 {result.returncode}: '
-                                   f'{result.stderr.decode("utf-8", errors="ignore")[:200]}')
+                # exiftool 把错误信息写在 stdout 上，这里两路都带上，方便排查
+                detail = (result.stdout or b'')[:200].decode('utf-8', errors='ignore').strip()
+                if not detail:
+                    detail = (result.stderr or b'')[:200].decode('utf-8', errors='ignore').strip()
+                raise RuntimeError(f'exiftool 退出码 {result.returncode}: {detail}')
             output = result.stdout.decode('utf-8', errors='ignore')
 
             lines = output.splitlines()
@@ -89,9 +93,14 @@ def _get_exif_fallback(path) -> dict:
     try:
         from PIL import Image, ExifTags
         with Image.open(path) as img:
+            # 尺寸先兜住：即使没有 EXIF（或只有残缺 EXIF），模板定位也不能塌
+            size_fields = {}
+            if img.width and img.height:
+                size_fields = {'ImageWidth': str(img.width), 'ImageHeight': str(img.height)}
+
             exif = img.getexif()
             if not exif:
-                return {}
+                return size_fields
             exif_ifd = exif.get_ifd(ExifTags.IFD.Exif) if hasattr(ExifTags, 'IFD') else {}
 
             def pick(*tags):
@@ -119,6 +128,8 @@ def _get_exif_fallback(path) -> dict:
                 return text
 
             result = {}
+            # 尺寸必须给：模板里的 vw()/vh() 和官方白边都靠它算比例
+            result.update(size_fields)
             make = pick(271)
             model = pick(272)
             lens = pick(42036)

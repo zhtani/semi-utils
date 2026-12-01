@@ -212,6 +212,36 @@
                     </div>
                 </div>
 
+                <div class="space-y-2">
+                    <div class="flex items-center gap-2">
+                        <label for="white_margin"
+                               class="config-label cursor-pointer transition-colors duration-200"
+                               :class="config.white_margin ? 'text-primary-600 font-medium' : ''">
+                            添加白边
+                        </label>
+                        <input type="checkbox"
+                               x-model="config.white_margin"
+                               :disabled="isStatic"
+                               id="white_margin"
+                               class="w-4 h-4 rounded border-slate-300 focus:ring-2 disabled:opacity-50 cursor-pointer transition-all duration-200 accent-primary-500">
+                        <span class="ml-auto text-[11px] text-slate-400"
+                              x-text="config.white_margin ? `四周留白 ${config.white_margin_ratio}%` : '关闭'"></span>
+                    </div>
+                    <div class="flex items-center gap-3" x-show="config.white_margin" x-cloak>
+                        <input type="range" x-model="config.white_margin_ratio" :disabled="isStatic"
+                               min="0.5" max="8" step="0.5"
+                               class="flex-1 h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-primary-500 disabled:opacity-50">
+                        <div class="flex items-center gap-1">
+                            <input type="number" x-model="config.white_margin_ratio" :disabled="isStatic"
+                                   min="0.5" max="20" step="0.5"
+                                   class="w-16 h-10 px-3 text-center rounded-xl border border-slate-200 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 outline-none transition-all disabled:bg-slate-50">
+                            <span class="text-xs text-slate-400">%</span>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-slate-400 leading-4"
+                       x-text="config.white_margin ? '白色画框按图片短边计算；底栏式模板（如标准水印）参数会写在底部留白里。' : ''"></p>
+                </div>
+
                 <div class="flex-1 flex flex-col min-h-[300px]">
                     <div class="flex items-center justify-between mb-2">
                         <label class="config-label">模板配置</label>
@@ -898,6 +928,12 @@
                         精确预览（原尺寸，较慢）
                     </label>
 
+                    <label class="flex items-center gap-1.5 cursor-pointer select-none" title="给照片加白色画框，设置会保存到配置">
+                        <input type="checkbox" x-model="params.whiteMargin" @change="toggleWhiteMargin()"
+                               class="w-3.5 h-3.5 accent-primary-500">
+                        白边
+                    </label>
+
                     <span class="ml-auto text-[11px] text-slate-400 hidden md:inline">
                         滚轮缩放 · 拖动平移 · 双击复位 · ←/→ 换图
                     </span>
@@ -1108,7 +1144,7 @@
         return {
             isStatic: true,
             loading: {files: false, process: false},
-            config: {input_folder: '', output_folder: '', template: '{}', template_name: '', quality: 100, override_existed: false},
+            config: {input_folder: '', output_folder: '', template: '{}', template_name: '', quality: 100, override_existed: false, white_margin: true, white_margin_ratio: 2.5},
             availableTemplates: [],
             inputTreeData: [],
             outputTreeData: [],
@@ -1133,6 +1169,7 @@
                 previewUrl: '',
                 view: 'preview',
                 exact: false,
+                whiteMargin: true,
                 rendering: false,
                 loaded: false,
                 hasOverride: false,
@@ -1369,6 +1406,7 @@
                 p.zoom = 1;
                 p.panX = 0;
                 p.panY = 0;
+                p.whiteMargin = !!this.config.white_margin;
 
                 // 记录当前文件在输入列表中的位置，用于 ←/→ 翻页
                 p.fileList = this.collectInputFiles(this.inputTreeData);
@@ -1596,6 +1634,21 @@
                 }
             },
 
+            async toggleWhiteMargin() {
+                const enabled = !!this.params.whiteMargin;
+                this.config.white_margin = enabled;
+                try {
+                    await fetch('/api/v1/config', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({white_margin: enabled})
+                    });
+                } catch (e) {
+                    this.toast('保存白边设置失败: ' + e.message, 'error');
+                }
+                this.renderPreview();
+            },
+
             async renderPreview() {
                 const p = this.params;
                 if (!p.path) return;
@@ -1610,7 +1663,8 @@
                         body: JSON.stringify({
                             path: p.path,
                             overrides: p.values,
-                            max_size: p.exact ? 0 : 1100
+                            max_size: p.exact ? 0 : 1100,
+                            white_margin: p.whiteMargin
                         })
                     });
 
