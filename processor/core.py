@@ -263,7 +263,8 @@ def register_processor(key: str, processor_cls: Type['ImageProcessor']):
     logger.debug(f"Registered processor: {key} -> {processor_cls.__name__}")
 
 
-def start_process(data: List[dict], input_path: str = None, output_path: str = None, initial_buffer: List = None):
+def start_process(data: List[dict], input_path: str = None, output_path: str = None, initial_buffer: List = None,
+                  exif: Dict[str, Any] = None):
     """
     执行处理管道
 
@@ -272,6 +273,7 @@ def start_process(data: List[dict], input_path: str = None, output_path: str = N
         input_path: 输入文件路径
         output_path: 输出文件路径
         initial_buffer: 初始图像缓冲区（可选，用于不从文件加载的情况）
+        exif: 预先准备好的 exif 信息（可选），传入后不再调用 exiftool
     """
     nodes = [PipelineContext(datum) for datum in data]
 
@@ -284,7 +286,8 @@ def start_process(data: List[dict], input_path: str = None, output_path: str = N
 
     # 填充 exif 信息
     if input_path is not None:
-        exif = get_exif(input_path)
+        if exif is None:
+            exif = get_exif(input_path)
         for node in nodes:
             if 'exif' not in node:
                 node['exif'] = exif

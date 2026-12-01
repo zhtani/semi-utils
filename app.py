@@ -1,19 +1,33 @@
+import hashlib
+import io
 import json
 import os
 import threading
+import uuid
 import webbrowser
 import queue
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from flask import render_template, jsonify, request, send_file, Flask, Response, stream_with_context
+from PIL import Image, ImageOps
 
 from core import CONFIG_PATH
 from core.configs import load_config, load_project_info
+from core.exif_override import (apply_overrides, get_overrides, set_overrides_many, clear_overrides,
+                                all_overrides, read_exif_fields, missing_fields, list_presets, save_preset,
+                                delete_preset, clean_overrides, normalize_path)
 from core.logger import logger, init_from_config
 from core.util import (list_files, log_rt, get_exif, convert_heic_to_jpeg, get_template, get_template_content,
-                       save_template, list_templates)
+                       save_template, list_templates, get_template_path)
 from processor.core import start_process
+
+# 预览渲染使用的临时目录
+PREVIEW_DIR = Path('tmp/preview')
+# 预览结果缓存（键 -> (bytes, content_type)），避免重复渲染
+_preview_cache = {}
+_preview_cache_lock = threading.Lock()
+PREVIEW_CACHE_MAX = 24
 
 # 加载配置
 config = load_config()
@@ -158,6 +172,210 @@ def get_file():
         return jsonify({'error': str(e)}), 500
 
 
+# ==================== 手动参数（EXIF 覆盖）与预览 ====================
+
+def _preview_size(width: int, height: int, max_size: int):
+    """按最长边计算预览尺寸，max_size <= 0 表示不缩放"""
+    if max_size <= 0 or max(width, height) <= max_size:
+        return width, height
+    ratio = max_size / max(width, height)
+    return max(1, int(width * ratio)), max(1, int(height * ratio))
+
+
+def _render_preview(path: str, overrides: dict, max_size: int = 1600) -> bytes:
+    """渲染单张照片的水印效果图（用于预览），返回 JPEG 字节"""
+    template_name = config.get('render', 'template_name')
+    template = get_template(template_name)
+
+    cache_key = hashlib.md5(json.dumps({
+        'path': os.path.abspath(path),
+        'mtime': os.path.getmtime(path),
+        'size': os.path.getsize(path),
+        'overrides': overrides,
+        'template': template_name,
+        'template_mtime': os.path.getmtime(get_template_path(template_name)),
+        'max': max_size,
+    }, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+    with _preview_cache_lock:
+        cached = _preview_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    tmp_input = None
+
+    try:
+        with Image.open(path) as im:
+            # JPEG 可先按 DCT 缩放解码，预览速度更快（其他格式的 draft 是空实现）
+            if max_size > 0 and max(im.size) > max_size:
+                im.draft('RGB', (max_size, max_size))
+            im = ImageOps.exif_transpose(im)
+            if im.mode != 'RGB':
+                im = im.convert('RGB')
+            src_width, src_height = im.size
+            width, height = _preview_size(src_width, src_height, max_size)
+            if (width, height) != (src_width, src_height):
+                im = im.resize((width, height), Image.Resampling.LANCZOS)
+                tmp_input = PREVIEW_DIR / f'{token}_in.jpg'
+                im.save(tmp_input, format='JPEG', quality=92)
+
+        input_path = str(tmp_input) if tmp_input else path
+
+        # 预览时把画布尺寸改成缩放后的尺寸，保证 vw()/vh() 计算的比例一致
+        _input = Path(path)
+        exif = apply_overrides(get_exif(path), overrides)
+        exif['ImageWidth'] = str(width)
+        exif['ImageHeight'] = str(height)
+
+        context = {
+            'exif': exif,
+            'filename': _input.stem,
+            'file_dir': str(_input.parent.absolute()).replace('\\', '/'),
+            'file_path': str(Path(input_path).absolute()).replace('\\', '/'),
+            'files': [path],
+        }
+        final_template = template.render(context)
+        # 不落盘，直接拿到渲染结果
+        result = start_process(json.loads(final_template), input_path, exif=exif)
+
+        im = result.convert('RGB') if result.mode != 'RGB' else result.copy()
+        if max(im.size) > 1600:
+            im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        im.save(buffer, format='JPEG', quality=88)
+        data = buffer.getvalue()
+
+        with _preview_cache_lock:
+            if len(_preview_cache) >= PREVIEW_CACHE_MAX:
+                _preview_cache.pop(next(iter(_preview_cache)))
+            _preview_cache[cache_key] = data
+        return data
+    finally:
+        if tmp_input is not None:
+            try:
+                Path(tmp_input).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _no_cache(response):
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+    return response
+
+
+@api.route('/api/v1/exif', methods=['GET'])
+@log_rt
+def get_exif_api():
+    """获取某张照片的可编辑参数（EXIF 原值 + 手动覆盖值）"""
+    path = request.args.get('path')
+    if not path:
+        return jsonify({'error': 'Missing path parameter'}), 400
+
+    abs_path = os.path.abspath(path)
+    if not os.path.isfile(abs_path):
+        return jsonify({'error': '文件不存在'}), 404
+
+    raw_exif = get_exif(abs_path)
+    overrides = get_overrides(abs_path)
+    exif_fields = read_exif_fields(raw_exif)
+    effective = read_exif_fields(apply_overrides(raw_exif, overrides))
+
+    return jsonify({
+        'path': abs_path,
+        'exif': exif_fields,
+        'overrides': overrides,
+        'effective': effective,
+        'exif_missing': [k for k, v in exif_fields.items() if not v],
+        'missing': missing_fields(raw_exif, overrides),
+        'has_override': bool(overrides),
+    })
+
+
+@api.route('/api/v1/exif_override', methods=['GET'])
+def list_overrides_api():
+    """列出所有已保存手动参数的文件（用于文件树标记）"""
+    return jsonify({'overrides': all_overrides()})
+
+
+@api.route('/api/v1/exif_override', methods=['POST'])
+@log_rt
+def save_overrides_api():
+    """
+    保存 / 清除手动参数
+
+    {path} 或 {paths: [...]} 指定目标文件；
+    {overrides: {...}} 保存参数，{clear: true} 清除参数。
+    """
+    data = request.get_json() or {}
+    paths = [p for p in (data.get('paths') or ([data['path']] if data.get('path') else [])) if p]
+    if not paths:
+        return jsonify({'error': 'Missing path parameter'}), 400
+
+    if data.get('clear'):
+        store = clear_overrides(paths, data.get('fields'))
+    else:
+        store = set_overrides_many(paths, data.get('overrides'))
+
+    return jsonify({
+        'message': 'ok',
+        'count': len(paths),
+        'overrides': store,
+        'saved': {p: store.get(normalize_path(p), {}) for p in paths},
+    })
+
+
+@api.route('/api/v1/preview', methods=['POST'])
+@log_rt
+def preview_api():
+    """渲染预览图。body: {path, overrides?, max_size?}"""
+    data = request.get_json() or {}
+    path = data.get('path')
+    if not path or not os.path.isfile(path):
+        return jsonify({'error': '文件不存在'}), 404
+
+    if 'overrides' in data:
+        overrides = clean_overrides(data.get('overrides'))
+    else:
+        overrides = get_overrides(path)
+
+    try:
+        max_size = int(data.get('max_size') or 1600)
+    except (TypeError, ValueError):
+        max_size = 1600
+
+    try:
+        image_bytes = _render_preview(path, overrides, max_size)
+    except Exception as e:
+        logger.error(f'预览渲染失败 {path}: {e}')
+        return jsonify({'error': f'预览渲染失败: {e}'}), 500
+
+    return _no_cache(send_file(io.BytesIO(image_bytes), mimetype='image/jpeg'))
+
+
+@api.route('/api/v1/presets', methods=['GET'])
+def get_presets_api():
+    return jsonify({'presets': list_presets()})
+
+
+@api.route('/api/v1/presets', methods=['POST'])
+def save_preset_api():
+    data = request.get_json() or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': '预设名称不能为空'}), 400
+    presets = save_preset(name, data.get('overrides'))
+    return jsonify({'message': 'ok', 'presets': presets})
+
+
+@api.route('/api/v1/presets/<path:name>', methods=['DELETE'])
+def delete_preset_api(name):
+    return jsonify({'message': 'ok', 'presets': delete_preset(name)})
+
+
 @api.route('/api/v1/start_process', methods=['POST'])
 @log_rt
 def handle_process():
@@ -193,9 +411,9 @@ def handle_process():
                 return False, True, None
 
             _input_path = Path(input_path)
-            # 开始处理
+            # 开始处理（手动参数优先于 EXIF 原值）
             context = {
-                'exif': get_exif(input_path),
+                'exif': apply_overrides(get_exif(input_path), get_overrides(input_path)),
                 'filename': _input_path.stem,
                 'file_dir': str(_input_path.parent.absolute()).replace('\\', '/'),
                 'file_path': str(_input_path).replace('\\', '/'),

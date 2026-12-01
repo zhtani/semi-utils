@@ -5,6 +5,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
 from functools import wraps
 from pathlib import Path
@@ -27,41 +28,161 @@ else:
     ENCODING = 'utf-8'
 
 
+def _get_exif_raw(path) -> dict:
+    """调用 exiftool 读取 exif；失败时重试一次（偶发的 perl/杀软占用会导致非零退出码）"""
+    exif_dict = {}
+    last_error = None
+    for attempt in range(2):
+        try:
+            result = subprocess.run([str(EXIFTOOL_PATH), '-d', '%Y-%m-%d %H:%M:%S%3f%z', str(path)],
+                                    capture_output=True)
+            if result.returncode != 0:
+                raise RuntimeError(f'exiftool 退出码 {result.returncode}: '
+                                   f'{result.stderr.decode("utf-8", errors="ignore")[:200]}')
+            output = result.stdout.decode('utf-8', errors='ignore')
+
+            lines = output.splitlines()
+            utf8_lines = [line for line in lines]
+
+            for line in utf8_lines:
+                # 将每一行按冒号分隔成键值对
+                kv_pair = line.split(':')
+                if len(kv_pair) < 2:
+                    continue
+                key = kv_pair[0].strip()
+                value = ':'.join(kv_pair[1:]).strip()
+                # 将键中的空格移除
+                key = re.sub(r'\s+', '', key)
+                key = re.sub(r'/', '', key)
+                # 将键值对添加到字典中
+                exif_dict[key] = value
+            for key, value in exif_dict.items():
+                # 过滤非 ASCII 字符与控制字符（部分机型会在字段末尾写入 \x00）
+                value_clean = ''.join(c for c in value if 32 <= ord(c) < 128)
+                # 将处理后的值更新到 exif_dict 中
+                exif_dict[key] = value_clean
+            return exif_dict
+        except Exception as e:
+            last_error = e
+            exif_dict = {}
+
+    logger.error(f'get_exif error: {path} : {last_error}')
+    return exif_dict
+
+
+# 按 (路径, 修改时间, 大小) 缓存 exiftool 结果，预览时避免重复调用；失败结果不缓存
+_exif_cache: dict = {}
+_exif_cache_lock = threading.Lock()
+_EXIF_CACHE_MAX = 128
+
+
+def _get_exif_fallback(path) -> dict:
+    """
+    exiftool 不可用时的兜底方案：用 Pillow 读取常用标签，
+    键名与 exiftool 输出保持一致，模板无需改动。
+    """
+    try:
+        from PIL import Image, ExifTags
+        with Image.open(path) as img:
+            exif = img.getexif()
+            if not exif:
+                return {}
+            exif_ifd = exif.get_ifd(ExifTags.IFD.Exif) if hasattr(ExifTags, 'IFD') else {}
+
+            def pick(*tags):
+                for tag in tags:
+                    value = exif.get(tag)
+                    if value is None:
+                        value = exif_ifd.get(tag)
+                    if value not in (None, ''):
+                        return value
+                return None
+
+            def ratio(value):
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    if isinstance(value, tuple) and len(value) == 2 and value[1]:
+                        return value[0] / value[1]
+                return None
+
+            def fmt_number(value, digits=1):
+                num = ratio(value)
+                if num is None:
+                    return None
+                text = f'{num:.{digits}f}'.rstrip('0').rstrip('.')
+                return text
+
+            result = {}
+            make = pick(271)
+            model = pick(272)
+            lens = pick(42036)
+            datetime_original = pick(36867, 306)
+            f_number = fmt_number(pick(33437, 37378))
+            exposure = ratio(pick(33434))
+            iso = pick(34855, 34867)
+            focal = fmt_number(pick(37386))
+            focal35 = fmt_number(pick(41989))
+
+            if make:
+                result['Make'] = str(make).strip()
+            if model:
+                result['CameraModelName'] = str(model).strip()
+            if lens:
+                result['LensModel'] = str(lens).strip()
+            if f_number:
+                result['FNumber'] = f_number
+            if exposure:
+                result['ExposureTime'] = f'1/{round(1 / exposure)}' if exposure < 1 else f'{exposure:g}'
+                result['ShutterSpeed'] = result['ExposureTime']
+            if iso:
+                result['ISO'] = str(iso)
+            if focal:
+                result['FocalLength'] = f'{focal} mm'
+            if focal35:
+                result['FocalLengthIn35mmFormat'] = f'{focal35} mm'
+            if datetime_original:
+                text = str(datetime_original).strip()
+                if re.fullmatch(r'\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}', text):
+                    text = text.replace(':', '-', 2)
+                result['DateTimeOriginal'] = text
+            return result
+    except Exception as e:
+        logger.debug(f'get_exif fallback error: {path} : {e}')
+        return {}
+
+
 def get_exif(path) -> dict:
     """
-    获取exif信息
+    获取exif信息（带缓存）
     :param path: 照片路径
     :return: exif信息
     """
-    exif_dict = {}
     try:
-        output_bytes = subprocess.check_output([EXIFTOOL_PATH, '-d', '%Y-%m-%d %H:%M:%S%3f%z', path])
-        output = output_bytes.decode('utf-8', errors='ignore')
-
-        lines = output.splitlines()
-        utf8_lines = [line for line in lines]
-
-        for line in utf8_lines:
-            # 将每一行按冒号分隔成键值对
-            kv_pair = line.split(':')
-            if len(kv_pair) < 2:
-                continue
-            key = kv_pair[0].strip()
-            value = ':'.join(kv_pair[1:]).strip()
-            # 将键中的空格移除
-            key = re.sub(r'\s+', '', key)
-            key = re.sub(r'/', '', key)
-            # 将键值对添加到字典中
-            exif_dict[key] = value
-        for key, value in exif_dict.items():
-            # 过滤非 ASCII 字符
-            value_clean = ''.join(c for c in value if ord(c) < 128)
-            # 将处理后的值更新到 exif_dict 中
-            exif_dict[key] = value_clean
-    except Exception as e:
+        stat = os.stat(path)
+    except OSError as e:
         logger.error(f'get_exif error: {path} : {e}')
+        return {}
 
-    return exif_dict
+    key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
+    with _exif_cache_lock:
+        cached = _exif_cache.get(key)
+    if cached is not None:
+        return dict(cached)
+
+    exif = _get_exif_raw(key[0])
+    if not exif:
+        # exiftool 异常时兜底：至少保证基础参数可用
+        exif = _get_exif_fallback(key[0])
+        if exif:
+            logger.warning(f'exiftool 读取失败，已使用 Pillow 兜底: {path}')
+        return exif
+
+    with _exif_cache_lock:
+        if len(_exif_cache) >= _EXIF_CACHE_MAX:
+            _exif_cache.clear()
+        _exif_cache[key] = exif
+    return dict(exif)
 
 
 def list_files(path: str, suffixes: set[str], depth: int = 0, max_depth: int = 20):

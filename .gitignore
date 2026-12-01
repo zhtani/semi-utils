@@ -10,3 +10,7 @@ build
 dist
 logs
 tmp
+.venv
+config/exif_overrides.json
+config/exif_presets.json
+.workbuddy
