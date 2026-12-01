@@ -237,8 +237,16 @@ def _render_preview(path: str, overrides: dict, max_size: int = 1600) -> bytes:
             'files': [path],
         }
         final_template = template.render(context)
+        try:
+            steps = json.loads(final_template)
+        except json.JSONDecodeError as e:
+            lines = final_template.splitlines()
+            idx = max(0, min(e.lineno - 1, len(lines) - 1))
+            snippet = lines[idx].strip()[:120] if lines else ''
+            raise RuntimeError(f'模板渲染结果不是合法 JSON（{e.msg}），第 {e.lineno} 行: {snippet}')
+
         # 不落盘，直接拿到渲染结果
-        result = start_process(json.loads(final_template), input_path, exif=exif)
+        result = start_process(steps, input_path, exif=exif)
 
         im = result.convert('RGB') if result.mode != 'RGB' else result.copy()
         if max(im.size) > 1600:
@@ -351,7 +359,7 @@ def preview_api():
         image_bytes = _render_preview(path, overrides, max_size)
     except Exception as e:
         logger.error(f'预览渲染失败 {path}: {e}')
-        return jsonify({'error': f'预览渲染失败: {e}'}), 500
+        return jsonify({'error': str(e)}), 500
 
     return _no_cache(send_file(io.BytesIO(image_bytes), mimetype='image/jpeg'))
 

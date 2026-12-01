@@ -28,6 +28,13 @@ else:
     ENCODING = 'utf-8'
 
 
+def clean_exif_value(value) -> str:
+    """清掉控制字符（部分机型在字段末尾写入 \\x00），保留中文等可打印字符"""
+    text = '' if value is None else str(value)
+    text = ''.join(c for c in text if ord(c) >= 32 or c == '\t')
+    return text.strip()
+
+
 def _get_exif_raw(path) -> dict:
     """调用 exiftool 读取 exif；失败时重试一次（偶发的 perl/杀软占用会导致非零退出码）"""
     exif_dict = {}
@@ -56,11 +63,9 @@ def _get_exif_raw(path) -> dict:
                 key = re.sub(r'/', '', key)
                 # 将键值对添加到字典中
                 exif_dict[key] = value
-            for key, value in exif_dict.items():
-                # 过滤非 ASCII 字符与控制字符（部分机型会在字段末尾写入 \x00）
-                value_clean = ''.join(c for c in value if 32 <= ord(c) < 128)
-                # 将处理后的值更新到 exif_dict 中
-                exif_dict[key] = value_clean
+            for key, value in list(exif_dict.items()):
+                # 过滤控制字符（\x00 等）会破坏模板渲染出的 JSON
+                exif_dict[key] = clean_exif_value(value)
             return exif_dict
         except Exception as e:
             last_error = e
@@ -125,24 +130,24 @@ def _get_exif_fallback(path) -> dict:
             focal35 = fmt_number(pick(41989))
 
             if make:
-                result['Make'] = str(make).strip()
+                result['Make'] = clean_exif_value(make)
             if model:
-                result['CameraModelName'] = str(model).strip()
+                result['CameraModelName'] = clean_exif_value(model)
             if lens:
-                result['LensModel'] = str(lens).strip()
+                result['LensModel'] = clean_exif_value(lens)
             if f_number:
                 result['FNumber'] = f_number
             if exposure:
                 result['ExposureTime'] = f'1/{round(1 / exposure)}' if exposure < 1 else f'{exposure:g}'
                 result['ShutterSpeed'] = result['ExposureTime']
             if iso:
-                result['ISO'] = str(iso)
+                result['ISO'] = clean_exif_value(iso)
             if focal:
                 result['FocalLength'] = f'{focal} mm'
             if focal35:
                 result['FocalLengthIn35mmFormat'] = f'{focal35} mm'
             if datetime_original:
-                text = str(datetime_original).strip()
+                text = clean_exif_value(datetime_original)
                 if re.fullmatch(r'\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}', text):
                     text = text.replace(':', '-', 2)
                 result['DateTimeOriginal'] = text

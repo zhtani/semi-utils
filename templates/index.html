@@ -108,6 +108,20 @@
         [x-cloak] {
             display: none !important;
         }
+
+        /* 预览渲染时的细进度条 */
+        @keyframes preview-bar {
+            0% {
+                transform: translateX(-100%);
+            }
+            100% {
+                transform: translateX(400%);
+            }
+        }
+
+        .animate-preview-bar {
+            animation: preview-bar 1s linear infinite;
+        }
     </style>
 </head>
 <body class="bg-gradient-to-br from-slate-50 to-slate-100 h-screen w-full flex flex-col overflow-hidden text-sm"
@@ -736,43 +750,73 @@
 <!-- 参数校正 / 水印预览模态框 -->
 <div x-show="params.show"
      x-cloak
-     x-transition:enter="transition ease-out duration-200"
+     x-transition:enter="transition ease-out duration-150"
      x-transition:enter-start="opacity-0"
      x-transition:enter-end="opacity-100"
-     class="fixed inset-0 z-40 flex items-center justify-center p-4"
-     @keydown.escape.window="closeParams()">
+     class="fixed inset-0 z-40 flex items-center justify-center p-2 md:p-4"
+     @keydown.escape.window="closeParams()"
+     @keydown.arrow-left.window="canPage() && prevPhoto()"
+     @keydown.arrow-right.window="canPage() && nextPhoto()">
     <!-- 遮罩 -->
-    <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" @click="closeParams()"></div>
+    <div class="absolute inset-0 bg-slate-900/70 backdrop-blur-sm" @click="closeParams()"></div>
 
-    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden"
+    <div class="relative bg-white rounded-2xl shadow-2xl w-[97vw] max-w-[1680px] h-[94vh] flex flex-col overflow-hidden"
          x-transition:enter="transition ease-out duration-200"
-         x-transition:enter-start="opacity-0 scale-95"
+         x-transition:enter-start="opacity-0 scale-[0.98]"
          x-transition:enter-end="opacity-100 scale-100">
 
-        <!-- 头部 -->
-        <div class="px-5 py-3 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white flex items-center justify-between shrink-0">
-            <div class="flex items-center gap-3 min-w-0">
-                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 flex items-center justify-center shrink-0">
-                    <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/>
-                    </svg>
-                </div>
-                <div class="min-w-0">
-                    <h3 class="font-bold text-slate-800 truncate">水印预览与参数校正</h3>
-                    <p class="text-xs text-slate-400 truncate" x-text="params.name || '未选择文件'"></p>
-                </div>
-                <span class="ml-2 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-700"
-                      x-show="params.hasOverride" x-cloak>已应用手动参数</span>
-                <span class="ml-2 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-700"
-                      x-show="params.loaded && params.missing.length > 0" x-cloak
-                      x-text="`EXIF 缺少 ${params.missing.length} 项`"></span>
+        <!-- 顶部工具条 -->
+        <div class="px-4 py-2 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white flex items-center gap-3 shrink-0">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="text-sm font-bold text-slate-800 shrink-0">水印预览</span>
+                <span class="text-xs text-slate-400 truncate max-w-[280px]" x-text="params.name || '未选择文件'"></span>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-                <label class="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none">
-                    <input type="checkbox" x-model="params.autoOpen" @change="saveAutoOpen()" class="w-3.5 h-3.5 accent-primary-500">
-                    点击文件自动打开
+
+            <div class="flex items-center gap-2 ml-auto shrink-0">
+                <span x-show="params.hasOverride" x-cloak
+                      class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-700">已校正</span>
+                <span x-show="params.loaded && params.missing.length > 0" x-cloak
+                      class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-700"
+                      x-text="`缺 ${params.missing.length} 项`"></span>
+
+                <!-- 模板切换 -->
+                <div class="flex items-center gap-1 pl-2 border-l border-slate-200">
+                    <span class="text-[11px] text-slate-400">模板</span>
+                    <select x-model="config.template_name"
+                            @change="switchTemplateLive($event.target.value)"
+                            :disabled="params.templateSwitching"
+                            class="h-7 px-1.5 text-xs rounded-lg border border-slate-200 focus:border-primary-500 outline-none max-w-[190px] disabled:opacity-50">
+                        <template x-for="template in availableTemplates" :key="template">
+                            <option :value="template" x-text="template"></option>
+                        </template>
+                    </select>
+                </div>
+
+                <label class="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none pl-2 border-l border-slate-200">
+                    <input type="checkbox" x-model="params.autoSave" @change="saveAutoSave()" class="w-3.5 h-3.5 accent-primary-500">
+                    改动即存
                 </label>
-                <button @click="closeParams()" class="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-all">
+
+                <!-- 翻页 -->
+                <div class="flex items-center gap-0.5 pl-2 border-l border-slate-200" x-show="params.fileList.length > 1" x-cloak>
+                    <button @click="prevPhoto()" title="上一张 (←)"
+                            class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 transition-all">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+                        </svg>
+                    </button>
+                    <span class="text-[11px] text-slate-400 tabular-nums px-1"
+                          x-text="`${params.index + 1}/${params.fileList.length}`"></span>
+                    <button @click="nextPhoto()" title="下一张 (→)"
+                            class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 transition-all">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+                </div>
+
+                <button @click="closeParams()" title="关闭 (Esc)"
+                        class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-all">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
                     </svg>
@@ -783,44 +827,37 @@
         <!-- 内容 -->
         <div class="flex-1 flex min-h-0">
             <!-- 左：预览 -->
-            <div class="flex-1 flex flex-col min-w-0 bg-slate-50">
-                <div class="px-4 py-2 flex items-center justify-between shrink-0">
-                    <div class="flex items-center gap-1 bg-slate-200/60 rounded-lg p-0.5">
-                        <button @click="params.view = 'preview'"
-                                class="px-3 py-1 rounded-md text-xs font-medium transition-all"
-                                :class="params.view === 'preview' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500'">
-                            水印效果
-                        </button>
-                        <button @click="params.view = 'original'"
-                                class="px-3 py-1 rounded-md text-xs font-medium transition-all"
-                                :class="params.view === 'original' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500'">
-                            原图
-                        </button>
-                    </div>
-                    <div class="flex items-center gap-3">
-                        <label class="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none">
-                            <input type="checkbox" x-model="params.exact" @change="renderPreview()" class="w-3.5 h-3.5 accent-primary-500">
-                            精确预览（原尺寸，较慢）
-                        </label>
-                        <button @click="renderPreview()"
-                                :disabled="params.rendering || !params.path"
-                                class="px-3 py-1 rounded-lg text-xs font-medium border border-slate-200 bg-white hover:border-primary-300 hover:text-primary-600 text-slate-600 transition-all disabled:opacity-50 flex items-center gap-1">
-                            <svg class="w-3.5 h-3.5" :class="{'animate-spin': params.rendering}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                            </svg>
-                            刷新预览
-                        </button>
-                    </div>
+            <div class="flex-1 flex flex-col min-w-0 bg-slate-100/70 relative">
+                <!-- 渲染进度细条 -->
+                <div class="absolute top-0 left-0 right-0 h-0.5 bg-transparent overflow-hidden z-10">
+                    <div x-show="params.rendering" class="h-full w-1/3 bg-primary-500 animate-preview-bar"></div>
                 </div>
 
-                <div class="flex-1 min-h-0 p-4 pt-1">
-                    <div class="relative w-full h-full rounded-xl border border-slate-200 bg-white shadow-inner overflow-hidden flex items-center justify-center">
-                        <img x-show="params.view === 'preview' && params.previewUrl"
-                             :src="params.previewUrl"
-                             class="max-w-full max-h-full object-contain">
+                <div class="flex-1 min-h-0 p-3">
+                    <div class="relative w-full h-full rounded-xl border border-slate-200 bg-white shadow-inner overflow-hidden flex items-center justify-center select-none"
+                         @wheel.prevent="zoomPreview($event)"
+                         @mousedown="startPan($event)"
+                         @mousemove="movePan($event)"
+                         @mouseup="endPan()"
+                         @mouseleave="endPan()"
+                         @dblclick="resetZoom()"
+                         :class="params.zoom > 1 ? 'cursor-grab' : 'cursor-zoom-in'">
+                        <!-- 水印效果层（x-show 与 :style 不能放在同一元素，否则 display 会被覆盖） -->
+                        <div x-show="params.view === 'preview' && params.previewUrl"
+                             class="absolute inset-0 flex items-center justify-center"
+                             :style="previewTransform">
+                            <img :src="params.previewUrl"
+                                 class="max-w-full max-h-full object-contain pointer-events-none"
+                                 draggable="false">
+                        </div>
 
-                        <div x-show="params.view === 'original'" class="w-full h-full flex items-center justify-center">
-                            <img :src="params.originalUrl" class="max-w-full max-h-full object-contain">
+                        <!-- 原图层 -->
+                        <div x-show="params.view === 'original'"
+                             class="absolute inset-0 flex items-center justify-center"
+                             :style="previewTransform">
+                            <img :src="params.originalUrl"
+                                 class="max-w-full max-h-full object-contain pointer-events-none"
+                                 draggable="false">
                         </div>
 
                         <div x-show="!params.previewUrl && params.view === 'preview'" class="text-center text-slate-400">
@@ -829,26 +866,47 @@
                             </svg>
                             <span class="text-xs">正在生成预览...</span>
                         </div>
-
-                        <div x-show="params.rendering" x-cloak
-                             class="absolute inset-0 bg-white/70 backdrop-blur-sm flex flex-col items-center justify-center gap-2">
-                            <svg class="animate-spin h-7 w-7 text-primary-500" fill="none" viewBox="0 0 24 24">
-                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                            </svg>
-                            <span class="text-xs text-slate-500">渲染中...</span>
-                        </div>
                     </div>
                 </div>
 
-                <p class="px-4 pb-3 text-[11px] text-slate-400 shrink-0">
-                    预览按比例缩放渲染，文字位置与实际输出一致；渐变、模糊等按像素计算的参数可能与原尺寸输出有细微差异，需要精确效果时请勾选"精确预览"。
-                </p>
+                <!-- 预览底部工具 -->
+                <div class="px-3 pb-2 flex items-center gap-3 text-xs text-slate-500 shrink-0">
+                    <div class="flex items-center gap-1 bg-white rounded-lg border border-slate-200 p-0.5">
+                        <button @click="params.view = 'preview'"
+                                class="px-2.5 py-1 rounded-md font-medium transition-all"
+                                :class="params.view === 'preview' ? 'bg-primary-50 text-primary-600' : 'text-slate-500 hover:bg-slate-50'">
+                            水印效果
+                        </button>
+                        <button @click="params.view = 'original'"
+                                class="px-2.5 py-1 rounded-md font-medium transition-all"
+                                :class="params.view === 'original' ? 'bg-primary-50 text-primary-600' : 'text-slate-500 hover:bg-slate-50'">
+                            原图
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-0.5 bg-white rounded-lg border border-slate-200 p-0.5">
+                        <button @click="setZoom(params.zoom / 1.4)" title="缩小"
+                                class="px-2 py-1 rounded-md hover:bg-slate-50">−</button>
+                        <button @click="resetZoom()" class="px-2 py-1 rounded-md hover:bg-slate-50 tabular-nums min-w-[48px]"
+                                x-text="`${Math.round(params.zoom * 100)}%`"></button>
+                        <button @click="setZoom(params.zoom * 1.4)" title="放大"
+                                class="px-2 py-1 rounded-md hover:bg-slate-50">+</button>
+                    </div>
+
+                    <label class="flex items-center gap-1.5 cursor-pointer select-none">
+                        <input type="checkbox" x-model="params.exact" @change="renderPreview()" class="w-3.5 h-3.5 accent-primary-500">
+                        精确预览（原尺寸，较慢）
+                    </label>
+
+                    <span class="ml-auto text-[11px] text-slate-400 hidden md:inline">
+                        滚轮缩放 · 拖动平移 · 双击复位 · ←/→ 换图
+                    </span>
+                </div>
             </div>
 
             <!-- 右：参数表单 -->
-            <div class="w-[360px] shrink-0 border-l border-slate-100 flex flex-col min-h-0">
-                <div class="flex-1 overflow-y-auto p-4 space-y-3">
+            <div class="w-[330px] shrink-0 border-l border-slate-100 flex flex-col min-h-0 bg-white">
+                <div class="flex-1 overflow-y-auto p-3.5 space-y-3">
                     <div class="flex items-center justify-between">
                         <span class="config-label">拍摄参数</span>
                         <button @click="clearParams()" :disabled="!params.hasOverride"
@@ -857,68 +915,89 @@
                         </button>
                     </div>
 
-                    <template x-for="field in paramFields" :key="field.key">
-                        <div>
-                            <div class="flex items-center justify-between mb-1">
-                                <label class="text-xs font-medium text-slate-600" x-text="field.label"></label>
-                                <span x-show="isMissingField(field.key)" x-cloak
-                                      class="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">EXIF 缺失</span>
+                    <div class="grid grid-cols-2 gap-2">
+                        <template x-for="field in paramFields" :key="field.key">
+                            <div :class="field.wide ? 'col-span-2' : ''">
+                                <div class="flex items-center justify-between mb-1 h-4">
+                                    <label class="text-[11px] font-medium text-slate-600" x-text="field.label"></label>
+                                    <span x-show="isMissingField(field.key)" x-cloak
+                                          class="text-[10px] px-1 rounded bg-amber-100 text-amber-700 leading-4">缺</span>
+                                </div>
+                                <input type="text"
+                                       x-model="params.values[field.key]"
+                                       @input="onParamInput()"
+                                       @keydown.enter="onEnterKey($event)"
+                                       :placeholder="fieldPlaceholder(field)"
+                                       class="w-full h-8 px-2 rounded-lg border text-xs outline-none transition-all focus:ring-2 focus:ring-primary-500/20"
+                                       :class="isMissingField(field.key) ? 'border-amber-300 bg-amber-50/60 focus:border-amber-400' : 'border-slate-200 focus:border-primary-500'">
                             </div>
-                            <input type="text"
-                                   x-model="params.values[field.key]"
-                                   @input="onParamInput()"
-                                   :placeholder="fieldPlaceholder(field)"
-                                   class="w-full h-9 px-3 rounded-lg border text-xs outline-none transition-all focus:ring-2 focus:ring-primary-500/20"
-                                   :class="isMissingField(field.key) ? 'border-amber-300 bg-amber-50/50 focus:border-amber-400' : 'border-slate-200 focus:border-primary-500'">
-                        </div>
-                    </template>
+                        </template>
+                    </div>
 
-                    <div class="pt-1">
-                        <div class="flex items-center justify-between mb-1">
+                    <div class="pt-1 border-t border-slate-100">
+                        <div class="flex items-center justify-between mb-1.5">
                             <span class="config-label">镜头预设</span>
                             <button @click="deletePreset()" x-show="params.presetName" x-cloak
-                                    class="text-[11px] text-slate-400 hover:text-danger-600">删除该预设</button>
+                                    class="text-[11px] text-slate-400 hover:text-danger-600">删除</button>
                         </div>
-                        <div class="flex gap-2 mb-2">
+                        <div class="flex gap-1.5 mb-1.5">
                             <select x-model="params.presetName"
-                                    class="flex-1 h-9 px-2 text-xs rounded-lg border border-slate-200 focus:border-primary-500 outline-none">
+                                    class="flex-1 h-8 px-1.5 text-xs rounded-lg border border-slate-200 focus:border-primary-500 outline-none min-w-0">
                                 <option value="">选择预设...</option>
                                 <template x-for="preset in params.presets" :key="preset.name">
                                     <option :value="preset.name" x-text="preset.name"></option>
                                 </template>
                             </select>
                             <button @click="applyPreset()" :disabled="!params.presetName"
-                                    class="px-3 h-9 rounded-lg text-xs font-medium bg-primary-50 text-primary-600 hover:bg-primary-100 transition-all disabled:opacity-40">
+                                    class="px-2.5 h-8 rounded-lg text-xs font-medium bg-primary-50 text-primary-600 hover:bg-primary-100 transition-all disabled:opacity-40 shrink-0">
                                 套用
                             </button>
                         </div>
-                        <div class="flex gap-2">
+                        <div class="flex gap-1.5">
                             <input type="text" x-model="params.presetNewName"
-                                   placeholder="新预设名称，如 Voigtlander 40/1.2"
-                                   class="flex-1 h-9 px-2 text-xs rounded-lg border border-slate-200 focus:border-primary-500 outline-none">
+                                   @keydown.enter="savePreset()"
+                                   placeholder="预设名称，如 Voigtlander 40/1.2"
+                                   class="flex-1 h-8 px-2 text-xs rounded-lg border border-slate-200 focus:border-primary-500 outline-none min-w-0">
                             <button @click="savePreset()"
-                                    class="px-3 h-9 rounded-lg text-xs font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">
+                                    class="px-2.5 h-8 rounded-lg text-xs font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all shrink-0">
                                 存为预设
                             </button>
                         </div>
-                        <p class="mt-1 text-[11px] text-slate-400">套用预设会覆盖上面的填写内容，可反复用于整批手动镜头照片。</p>
+                        <p class="mt-1 text-[11px] text-slate-400 leading-4">套用预设会覆盖上面已填内容，可复用于整批手动镜头照片。</p>
+                    </div>
+
+                    <div class="pt-1 border-t border-slate-100 text-[11px] text-slate-400 leading-4">
+                        <span x-show="params.loaded && params.missing.length > 0" x-cloak>
+                            黄色「缺」= 原图 EXIF 里没有这项。直接在上面填写即可，水印会立刻更新。
+                        </span>
+                        <span x-show="params.loaded && params.missing.length === 0" x-cloak>
+                            EXIF 参数齐全。填入内容会覆盖原图参数，仅用于生成水印，不改动照片本身。
+                        </span>
                     </div>
                 </div>
 
-                <div class="p-4 border-t border-slate-100 space-y-2 shrink-0 bg-slate-50/60">
-                    <button @click="saveParams()"
-                            class="w-full py-2 bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 text-white rounded-xl text-sm font-medium shadow-lg shadow-primary-500/20 transition-all">
-                        保存到当前照片
-                    </button>
-                    <button @click="applyToSelected()"
-                            :disabled="selectedItems.length === 0"
-                            class="w-full py-2 border border-primary-200 text-primary-600 hover:bg-primary-50 rounded-xl text-sm font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed">
-                        应用到已选 <span x-text="selectedItems.length"></span> 张
-                    </button>
-                    <button @click="processCurrent()"
-                            class="w-full py-2 border border-emerald-200 text-emerald-600 hover:bg-emerald-50 rounded-xl text-sm font-medium transition-all">
-                        立即输出这一张
-                    </button>
+                <div class="p-3 border-t border-slate-100 space-y-1.5 shrink-0 bg-slate-50/60">
+                    <div class="flex gap-1.5">
+                        <button @click="saveAndNext()"
+                                class="flex-1 py-2 bg-gradient-to-r from-primary-500 to-primary-600 hover:from-primary-600 hover:to-primary-700 text-white rounded-xl text-xs font-medium shadow-lg shadow-primary-500/20 transition-all">
+                            保存并看下一张
+                        </button>
+                        <button @click="saveParams()" :disabled="!params.loaded"
+                                class="px-3 py-2 border border-slate-200 text-slate-600 hover:border-primary-300 hover:text-primary-600 rounded-xl text-xs font-medium transition-all disabled:opacity-40">
+                            仅保存
+                        </button>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <button @click="applyToSelected()"
+                                :disabled="selectedItems.length === 0"
+                                class="flex-1 py-2 border border-primary-200 text-primary-600 hover:bg-primary-50 rounded-xl text-xs font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+                            套用到已选 <span x-text="selectedItems.length"></span> 张
+                        </button>
+                        <button @click="processCurrent()"
+                                class="flex-1 py-2 border border-emerald-200 text-emerald-600 hover:bg-emerald-50 rounded-xl text-xs font-medium transition-all">
+                            输出这一张
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1038,7 +1117,7 @@
             preview: {url: '', name: '', isFile: false, path: ''},
             overrideMap: {},
             paramFields: [
-                {key: 'lens', label: '镜头型号', placeholder: '例如：Voigtlander Nokton 40mm F1.2'},
+                {key: 'lens', label: '镜头型号', placeholder: '例如：Voigtlander Nokton 40mm F1.2', wide: true},
                 {key: 'focal', label: '等效焦距', placeholder: '例如：60mm'},
                 {key: 'aperture', label: '光圈', placeholder: '例如：1.2'},
                 {key: 'shutter', label: '快门', placeholder: '例如：1/125'},
@@ -1064,8 +1143,20 @@
                 presetName: '',
                 presetNewName: '',
                 autoOpen: true,
+                autoSave: true,
                 renderToken: 0,
                 timer: null,
+                saveTimer: null,
+                pendingSave: false,
+                saving: false,
+                zoom: 1,
+                panX: 0,
+                panY: 0,
+                dragging: false,
+                dragOrigin: null,
+                fileList: [],
+                index: -1,
+                templateSwitching: false,
             },
             aceEditor: null,
             progress: {
@@ -1130,6 +1221,12 @@
                 return this.isStatic && this.selectedItems.length > 0 && !this.progress.active;
             },
 
+            get previewTransform() {
+                const p = this.params;
+                const transition = p.dragging ? 'none' : 'transform 0.15s ease-out';
+                return `transform: translate(${p.panX}px, ${p.panY}px) scale(${p.zoom}); transition: ${transition};`;
+            },
+
             async init() {
                 Alpine.store('app', this);
                 this.initEditor();
@@ -1160,6 +1257,12 @@
                     this.params.autoOpen = localStorage.getItem('semi.paramsAutoOpen') !== '0';
                 } catch (e) {
                     this.params.autoOpen = true;
+                }
+
+                try {
+                    this.params.autoSave = localStorage.getItem('semi.paramsAutoSave') !== '0';
+                } catch (e) {
+                    this.params.autoSave = true;
                 }
             },
 
@@ -1209,14 +1312,35 @@
                 }
             },
 
-            selectFile(path, name) {
+            selectFile(path, name, skipAutoOpen = false) {
                 this.preview.url = `/api/v1/file?path=${encodeURIComponent(path)}`;
                 this.preview.name = name;
                 this.preview.isFile = true;
                 this.preview.path = path;
-                if (this.params.autoOpen) {
+                if (this.params.autoOpen && !skipAutoOpen) {
                     this.openParams(path, name);
                 }
+            },
+
+            collectInputFiles(nodes) {
+                const out = [];
+                const walk = (list) => {
+                    (list || []).forEach(node => {
+                        if (node.is_file) {
+                            const path = node.value || node.key;
+                            if (path) {
+                                out.push({
+                                    path: path,
+                                    name: node.label || node.title || String(path).split(/[\\/]/).pop()
+                                });
+                            }
+                        } else if (node.children) {
+                            walk(node.children);
+                        }
+                    });
+                };
+                walk(nodes);
+                return out;
             },
 
             openParams(path, name) {
@@ -1225,6 +1349,9 @@
                     URL.revokeObjectURL(p.previewUrl);
                     p.previewUrl = '';
                 }
+                clearTimeout(p.timer);
+                clearTimeout(p.saveTimer);
+
                 p.show = true;
                 p.path = path;
                 p.name = name || String(path).split(/[\\/]/).pop();
@@ -1234,10 +1361,18 @@
                 p.missing = [];
                 p.loaded = false;
                 p.hasOverride = false;
+                p.pendingSave = false;
                 p.presetName = '';
                 p.presetNewName = '';
                 p.renderToken++;
                 p.rendering = false;
+                p.zoom = 1;
+                p.panX = 0;
+                p.panY = 0;
+
+                // 记录当前文件在输入列表中的位置，用于 ←/→ 翻页
+                p.fileList = this.collectInputFiles(this.inputTreeData);
+                p.index = p.fileList.findIndex(f => this.normPath(f.path) === this.normPath(path));
 
                 const values = {};
                 this.paramFields.forEach(f => values[f.key] = '');
@@ -1246,9 +1381,170 @@
                 this.loadParams().then(() => this.renderPreview());
             },
 
-            closeParams() {
-                this.params.show = false;
+            async closeParams() {
                 clearTimeout(this.params.timer);
+                clearTimeout(this.params.saveTimer);
+                // 关掉面板前把手上的改动落盘，避免白填
+                if (this.params.pendingSave) {
+                    await this.saveParams(true);
+                }
+                this.params.show = false;
+            },
+
+            canPage() {
+                const el = document.activeElement;
+                if (!el) return true;
+                const tag = (el.tagName || '').toUpperCase();
+                return !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag);
+            },
+
+            async flushSave() {
+                clearTimeout(this.params.saveTimer);
+                if (!this.params.pendingSave) return true;
+                return await this.saveParams(true);
+            },
+
+            async prevPhoto() {
+                const p = this.params;
+                if (!p.fileList.length) return;
+                await this.flushSave();
+                const idx = p.index - 1;
+                if (idx < 0) {
+                    this.toast('已经是第一张了', 'info');
+                    return;
+                }
+                const item = p.fileList[idx];
+                this.selectFile(item.path, item.name, true);
+                this.openParams(item.path, item.name);
+            },
+
+            async nextPhoto(quiet = false) {
+                const p = this.params;
+                if (!p.fileList.length) return;
+                await this.flushSave();
+                const idx = p.index + 1;
+                if (idx >= p.fileList.length) {
+                    if (!quiet) this.toast('已经是最后一张了', 'info');
+                    return;
+                }
+                const item = p.fileList[idx];
+                this.selectFile(item.path, item.name, true);
+                this.openParams(item.path, item.name);
+            },
+
+            async saveAndNext() {
+                const ok = await this.saveParams(true);
+                if (!ok) return;
+                const p = this.params;
+                if (p.index >= 0 && p.index < p.fileList.length - 1) {
+                    this.toast('已保存，看下一张', 'success');
+                    await this.nextPhoto(true);
+                } else {
+                    this.toast('已保存（已经是最后一张）', 'success');
+                }
+            },
+
+            onEnterKey(event) {
+                event.preventDefault();
+                this.renderPreview();
+                this.saveParams(true);
+            },
+
+            saveAutoSave() {
+                try {
+                    localStorage.setItem('semi.paramsAutoSave', this.params.autoSave ? '1' : '0');
+                } catch (e) {
+                }
+            },
+
+            async switchTemplateLive(name) {
+                if (!name) return;
+                const p = this.params;
+                p.templateSwitching = true;
+                try {
+                    const res = await fetch('/api/v1/config', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({template_name: name})
+                    });
+                    if (!res.ok) {
+                        const json = await res.json().catch(() => ({}));
+                        throw new Error(json.error || res.statusText);
+                    }
+                    this.config.template_name = name;
+
+                    // 只读状态下同步一下编辑器内容，避免主界面显示旧模板
+                    if (this.isStatic) {
+                        try {
+                            const tpl = await fetch(`/api/v1/template/${encodeURIComponent(name)}`);
+                            if (tpl.ok) {
+                                const json = await tpl.json();
+                                this.config.template = typeof json.content === 'object'
+                                    ? JSON.stringify(json.content, null, 2) : json.content;
+                                if (this.aceEditor) this.aceEditor.setValue(this.config.template || '{}', -1);
+                            }
+                        } catch (e) {
+                        }
+                    }
+                    this.toast(`已切换到模板: ${name}`, 'success');
+                    await this.renderPreview();
+                } catch (e) {
+                    this.toast('切换模板失败: ' + e.message, 'error');
+                } finally {
+                    p.templateSwitching = false;
+                }
+            },
+
+            setZoom(z) {
+                const p = this.params;
+                p.zoom = Math.min(6, Math.max(1, z));
+                if (p.zoom === 1) {
+                    p.panX = 0;
+                    p.panY = 0;
+                }
+            },
+
+            resetZoom() {
+                this.setZoom(1);
+            },
+
+            zoomPreview(event) {
+                const p = this.params;
+                const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+                const next = Math.min(6, Math.max(1, p.zoom * factor));
+                if (p.zoom > 1 && next > 1) {
+                    // 以鼠标位置为中心缩放，避免画面乱跳
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const cx = event.clientX - rect.left - rect.width / 2;
+                    const cy = event.clientY - rect.top - rect.height / 2;
+                    const ratio = next / p.zoom;
+                    p.panX = cx - (cx - p.panX) * ratio;
+                    p.panY = cy - (cy - p.panY) * ratio;
+                }
+                p.zoom = next;
+                if (p.zoom === 1) {
+                    p.panX = 0;
+                    p.panY = 0;
+                }
+            },
+
+            startPan(event) {
+                const p = this.params;
+                if (p.zoom <= 1) return;
+                p.dragging = true;
+                p.dragOrigin = {x: event.clientX - p.panX, y: event.clientY - p.panY};
+            },
+
+            movePan(event) {
+                const p = this.params;
+                if (!p.dragging || !p.dragOrigin) return;
+                p.panX = event.clientX - p.dragOrigin.x;
+                p.panY = event.clientY - p.dragOrigin.y;
+            },
+
+            endPan() {
+                this.params.dragging = false;
+                this.params.dragOrigin = null;
             },
 
             async loadParams() {
@@ -1289,24 +1585,32 @@
             },
 
             onParamInput() {
-                clearTimeout(this.params.timer);
-                this.params.timer = setTimeout(() => this.renderPreview(), 600);
+                const p = this.params;
+                p.pendingSave = true;
+                clearTimeout(p.timer);
+                p.timer = setTimeout(() => this.renderPreview(), 260);
+
+                if (p.autoSave) {
+                    clearTimeout(p.saveTimer);
+                    p.saveTimer = setTimeout(() => this.saveParams(true), 900);
+                }
             },
 
             async renderPreview() {
-                if (!this.params.path) return;
-                clearTimeout(this.params.timer);
+                const p = this.params;
+                if (!p.path) return;
+                clearTimeout(p.timer);
 
-                const token = ++this.params.renderToken;
-                this.params.rendering = true;
+                const token = ++p.renderToken;
+                p.rendering = true;
                 try {
                     const res = await fetch('/api/v1/preview', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({
-                            path: this.params.path,
-                            overrides: this.params.values,
-                            max_size: this.params.exact ? 0 : 1400
+                            path: p.path,
+                            overrides: p.values,
+                            max_size: p.exact ? 0 : 1100
                         })
                     });
 
@@ -1316,32 +1620,46 @@
                     }
 
                     const blob = await res.blob();
-                    if (token !== this.params.renderToken) return;
+                    if (token !== p.renderToken) return;
 
+                    // 先在后台解码完再替换，改参数时不会闪白
                     const url = URL.createObjectURL(blob);
-                    if (this.params.previewUrl) URL.revokeObjectURL(this.params.previewUrl);
-                    this.params.previewUrl = url;
+                    try {
+                        const probe = new Image();
+                        probe.src = url;
+                        await probe.decode();
+                    } catch (e) {
+                        // 解码失败也继续，浏览器会自己加载
+                    }
+                    if (token !== p.renderToken) {
+                        URL.revokeObjectURL(url);
+                        return;
+                    }
+
+                    if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+                    p.previewUrl = url;
                 } catch (e) {
-                    if (token === this.params.renderToken) {
+                    if (token === p.renderToken) {
                         this.toast('预览渲染失败: ' + e.message, 'error');
                     }
                 } finally {
-                    if (token === this.params.renderToken) {
-                        this.params.rendering = false;
+                    if (token === p.renderToken) {
+                        p.rendering = false;
                     }
                 }
             },
 
             async saveParams(silent = false) {
-                if (!this.params.path) return false;
-                const hasValue = Object.values(this.params.values).some(v => String(v || '').trim());
+                const p = this.params;
+                if (!p.path) return false;
+                const hasValue = Object.values(p.values).some(v => String(v || '').trim());
                 try {
                     const res = await fetch('/api/v1/exif_override', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({
-                            path: this.params.path,
-                            overrides: this.params.values,
+                            path: p.path,
+                            overrides: p.values,
                             clear: !hasValue
                         })
                     });
@@ -1349,7 +1667,11 @@
                     if (!res.ok) throw new Error(json.error || res.statusText);
 
                     this.setOverrideMap(json.overrides);
-                    this.params.hasOverride = hasValue;
+                    p.hasOverride = hasValue;
+                    p.pendingSave = false;
+                    p.missing = this.paramFields
+                        .filter(f => !p.exif[f.key] && !String(p.values[f.key] || '').trim())
+                        .map(f => f.key);
                     if (!silent) {
                         this.toast(hasValue ? '已保存到当前照片' : '已清除手动参数', 'success');
                     }
@@ -1400,6 +1722,8 @@
                     this.paramFields.forEach(f => values[f.key] = '');
                     this.params.values = values;
                     this.params.hasOverride = false;
+                    this.params.pendingSave = false;
+                    clearTimeout(this.params.saveTimer);
                     this.toast('已清除手动参数', 'success');
                     await this.loadParams();
                     this.renderPreview();
@@ -1457,8 +1781,10 @@
                         this.params.values[field.key] = preset.overrides[field.key];
                     }
                 });
+                this.params.pendingSave = true;
                 this.toast(`已套用预设: ${preset.name}`, 'success');
                 this.renderPreview();
+                if (this.params.autoSave) this.saveParams(true);
             },
 
             async deletePreset() {
