@@ -32,19 +32,20 @@
 
 新版没有 `config.yaml`，Logo 不是写在配置里的，而是按**文件名自动匹配相机品牌**：
 
-`core/jinja2renders.py` 里的 `auto_logo()` 会取照片 EXIF 的 `Make`（如 `SONY`），在 `config/logos/` 里找文件名是品牌名子串的图片（`sony.png` → `sony` in `sony` ✔）。
+`core/jinja2renders.py` 里的 `auto_logo()` 会取照片 EXIF 的 `Make`（如 `SONY`），在 `config/logos/` 里找文件名是品牌名子串的图片（`sony.png` → `sony` in `sony` ✔）。找不到时用 `default.png`。
 
-所以有三种改法，按需要选：
+三种改法，按需要选：
 
 | 需求 | 做法 |
 | --- | --- |
-| 换个 Logo 图片 | 用同名文件覆盖 `config/logos/sony.png`（或 canon/nikon/leica…），保持文件名不变 |
+| 换个 Logo 图片 | 用同名文件覆盖 `config/logos/sony.png`（或 canon/nikon/leica…），文件名保持不变 |
 | 给新品牌加 Logo | 放进 `config/logos/`，文件名用品牌名的小写子串，如 `hasselblad.png`、`fujifilm.png` |
+| 指定某品牌用某张图 | 编辑 `config/logos/logo_map.json`，例如 `{"sony": "sony_alpha.png"}`，优先于自动匹配 |
 | 所有照片都用同一张固定 Logo | 改模板 JSON，把 `"right_logo": "{{auto_logo()}}"` 换成固定路径，如 `"right_logo": "config/logos/my_logo.png"` |
 
-模板文件在 `config/templates/*.json`，可以在界面上直接编辑：右侧「配置管理」→ 选中模板 → 「编辑配置」→「保存配置」。改完重新预览即可看到效果。
+模板文件在 `config/templates/*.json`，也能在界面上改：右侧「配置管理」→ 选中模板 →「编辑配置」→「保存配置」，改完预览立刻能看到。
 
-> 提示：`auto_logo()` 的匹配是「文件名 ⊂ 品牌名」，所以 `sony_white.png` 这种长文件**不会**匹配到 `sony`，请直接用 `sony.png`。匹配不到时 Logo 为空。
+> 提示：自动匹配是「文件名 ⊂ 品牌名」，所以 `sony_white.png` 这种长文件名**不会**匹配到 `sony`，想用长文件名就写进 `logo_map.json`。
 
 ## 手动镜头 / 参数校正
 
